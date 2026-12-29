@@ -11,7 +11,9 @@ import argparse
 from pathlib import Path
 
 from clas import languages as L
-from clas.io_utils import load_questions, write_json
+from clas.io_utils import load_questions, read_json, write_json
+
+DEFAULT_MAX_TOKENS = 1024
 
 INSTRUCTIONS = {
     "none": lambda q, s, t: q,
@@ -25,6 +27,27 @@ INSTRUCTIONS = {
 def build_prompts(questions: list, src: str, tgt: str, mode: str) -> list:
     fmt = INSTRUCTIONS[mode]
     return [fmt(q, src, tgt) for q in questions]
+
+
+def check_existing(path, metadata, questions, prompts, max_tokens):
+    """Reject stale or incomplete pair files before starting any generation."""
+    data = read_json(path)
+    if not isinstance(data, dict):
+        raise ValueError("expected a JSON object")
+    for key, value in metadata.items():
+        if data.get(key) != value:
+            raise ValueError(f"{key} differs")
+    # Older files did not record the token budget.
+    if data.get("max_tokens", DEFAULT_MAX_TOKENS) != max_tokens:
+        raise ValueError("max_tokens differs")
+    rows = data.get("results")
+    if not isinstance(rows, list) or len(rows) != len(questions):
+        raise ValueError(f"expected {len(questions)} results")
+    for i, (row, question, prompt) in enumerate(zip(rows, questions, prompts)):
+        if (not isinstance(row, dict) or row.get("question_idx") != i
+                or row.get("original_prompt") != question or row.get("input") != prompt
+                or not isinstance(row.get("output"), str)):
+            raise ValueError(f"incompatible result at index {i}")
 
 
 def generate(model, prompts: list, params) -> list:
@@ -44,7 +67,7 @@ def main() -> int:
     p.add_argument("--out", type=Path, default=Path("generations"))
     p.add_argument("-k", "--num-questions", type=int, default=None,
                    help="use only the first k questions per language (default: all)")
-    p.add_argument("--max-tokens", type=int, default=1024)
+    p.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
     p.add_argument("--max-model-len", type=int, default=4096)
     p.add_argument("--gpu-memory-utilization", type=float, default=0.90)
     p.add_argument("--dry-run", action="store_true")
@@ -62,28 +85,47 @@ def main() -> int:
             print(f"  {s} -> {t}")
         return 0
 
+    questions = load_questions(args.questions_dir, sources, args.num_questions)
+    pending = []
+    for i, (src, tgt) in enumerate(pairs, 1):
+        path = out_dir / f"{src}_to_{tgt}.json"
+        prompts = build_prompts(questions[src], src, tgt, args.instruction)
+        metadata = {
+            "source_language": src, "target_language": tgt, "model": args.model,
+            "method": f"prompting:{args.instruction}", "track": args.track,
+        }
+        if path.exists():
+            try:
+                check_existing(path, metadata, questions[src], prompts, args.max_tokens)
+            except (OSError, ValueError) as exc:
+                p.error(f"cannot resume from {path}: {exc}. Use a different --out directory.")
+            print(f"[{i}/{len(pairs)}] {src}->{tgt}: matches, skipping")
+        else:
+            pending.append((i, path, metadata, prompts))
+    if not pending:
+        return 0
+
     import torch
     from vllm import LLM, SamplingParams
 
-    questions = load_questions(args.questions_dir, sources, args.num_questions)
     model = LLM(model=args.model, tensor_parallel_size=max(1, torch.cuda.device_count()),
                 max_model_len=args.max_model_len, dtype="bfloat16",
                 gpu_memory_utilization=args.gpu_memory_utilization, trust_remote_code=True)
     params = SamplingParams(temperature=0.0, max_tokens=args.max_tokens, seed=0)
 
-    for i, (src, tgt) in enumerate(pairs, 1):
-        path = out_dir / f"{src}_to_{tgt}.json"
-        if path.exists():
-            print(f"[{i}/{len(pairs)}] {src}->{tgt}: exists, skipping")
-            continue
-        prompts = build_prompts(questions[src], src, tgt, args.instruction)
+    for i, path, metadata, prompts in pending:
+        src, tgt = metadata["source_language"], metadata["target_language"]
         outputs = generate(model, prompts, params)
-        write_json(path, {
-            "source_language": src, "target_language": tgt, "model": args.model,
-            "method": f"prompting:{args.instruction}", "track": args.track,
-            "results": [{"question_idx": j, "input": p, "output": o, "original_prompt": q}
-                        for j, (q, p, o) in enumerate(zip(questions[src], prompts, outputs))],
-        })
+        if len(outputs) != len(prompts):
+            p.error(f"{src}->{tgt}: expected {len(prompts)} outputs, got {len(outputs)}")
+        if args.max_tokens != DEFAULT_MAX_TOKENS:
+            metadata["max_tokens"] = args.max_tokens
+        results = [{"question_idx": j, "input": prompt, "output": output, "original_prompt": q}
+                   for j, (q, prompt, output) in enumerate(zip(questions[src], prompts, outputs))]
+        try:
+            write_json(path, {**metadata, "results": results}, overwrite=False)
+        except FileExistsError:
+            p.error(f"{path} appeared during generation. Use a different --out directory.")
         print(f"[{i}/{len(pairs)}] {src}->{tgt}: {len(outputs)} generations -> {path}")
 
     print(f"\ndone -> {out_dir}")
