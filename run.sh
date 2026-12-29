@@ -18,14 +18,14 @@ for MODEL in "${MODELS_DEFAULT[@]}"; do
 
     echo "===== Running $MODEL ====="
 
-    python run_baseline.py --track t1 --model "$MODEL"
-    python run_baseline.py --track t2 --model "$MODEL"
+    python run_baseline.py --track t1 --model "$MODEL" || exit $?
+    python run_baseline.py --track t2 --model "$MODEL" || exit $?
  
     python evaluate.py --gen-dir "generations/$MODEL_NAME/t1/english"
     python evaluate.py --gen-dir "generations/$MODEL_NAME/t2/english"
 
     for TGT in ja de ru; do
-        python run_baseline.py --track t3 --t3-target "$TGT" --instruction english --model "$MODEL"
+        python run_baseline.py --track t3 --t3-target "$TGT" --instruction english --model "$MODEL" || exit $?
         python evaluate.py --gen-dir "generations/$MODEL_NAME/t3/$TGT/english"
     done
 done

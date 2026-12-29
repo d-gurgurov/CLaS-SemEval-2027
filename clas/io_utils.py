@@ -19,9 +19,11 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
-def write_json(path: Path, obj) -> None:
+def write_json(path: Path, obj, *, overwrite: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
+    text = json.dumps(obj, indent=2, ensure_ascii=False)
+    with path.open("w" if overwrite else "x", encoding="utf-8") as f:
+        f.write(text)
 
 
 def read_json(path: Path):

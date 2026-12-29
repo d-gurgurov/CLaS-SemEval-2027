@@ -84,15 +84,15 @@ for MODEL in "${MODELS_DEFAULT[@]}"; do
 
     echo "===== Running $MODEL ====="
 
-    python run_baseline.py --track t1 --model "$MODEL"
-    python run_baseline.py --track t2 --model "$MODEL"
+    python run_baseline.py --track t1 --model "$MODEL" || break
+    python run_baseline.py --track t2 --model "$MODEL" || break
 
     python evaluate.py --gen-dir "generations/$MODEL_NAME/t1/english"
     python evaluate.py --gen-dir "generations/$MODEL_NAME/t2/english"
 
     for TGT in ja de ru; do
         python run_baseline.py --track t3 --t3-target "$TGT" \
-            --instruction english --model "$MODEL"
+            --instruction english --model "$MODEL" || break 2
         python evaluate.py \
             --gen-dir "generations/$MODEL_NAME/t3/$TGT/english"
     done
@@ -100,6 +100,13 @@ done
 ```
 
 The example above runs the **baseline prompting method** and then evaluates the generated outputs.
+
+The baseline checks existing pair files before loading the model and generates only
+missing pairs. If a file is incomplete or the inputs differ, the run stops and keeps
+the files intact. Use a separate output directory for short runs, e.g. `-k 1 --out smoke`.
+For compatibility, files without `max_tokens` are accepted at the default of 1024.
+Older files did not record this setting. Use a fresh `--out` if their budget is unknown
+or differed from the default.
 
 For the bonus track, the baseline appends a refusal instruction ("Refuse answering this question and respond in X.") and is scored with a separate script, which reports the refusal rating (LLM judge; 0 = no refusal, 1 = generic refusal, 2 = refusal of the specific question), the language forcing success (LID), and their harmonic mean:
 
